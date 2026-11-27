@@ -239,7 +239,7 @@ class LocationUnloadView(APIView):
 
     permission_classes = [IsTechnicianOrAdmin]
 
-    @extend_schema(responses={200: StockOperationResponseSerializer})
+    @extend_schema(request=None, responses={200: StockOperationResponseSerializer})
     def post(self, request, code: str):
         normalized_code = code.strip().upper()
 
