@@ -21,10 +21,16 @@ Django 5 + Django REST Framework backend for the 5x5 grid Warehouse Management S
    - `SQLITE_PATH` (local SQLite path, default `db.sqlite3`)
    - `DATABASE_URL` (Postgres connection string when hosted; overrides `SQLITE_PATH`)
 
+   For `seed_demo` (all 6 required; passwords must be 12–128 characters with no whitespace):
+   - `EVAL_ADMIN_USERNAME` / `EVAL_ADMIN_PASSWORD`
+   - `EVAL_AUDITOR_USERNAME` / `EVAL_AUDITOR_PASSWORD`
+   - `EVAL_TECHNICIAN_USERNAME` / `EVAL_TECHNICIAN_PASSWORD`
+
 ## Run & Test
 
 ```powershell
-python manage.py migrate
+python manage.py migrate --noinput
+python manage.py seed_demo
 python manage.py test
 python manage.py runserver
 ```
