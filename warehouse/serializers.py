@@ -70,3 +70,40 @@ class ShuttleSerializer(serializers.ModelSerializer):
             "battery_percent",
         ]
 
+
+class LoadPalletSerializer(serializers.Serializer):
+    pallet_number = serializers.CharField(max_length=50, trim_whitespace=True)
+    barcode = serializers.CharField(max_length=64, trim_whitespace=True)
+    product_name = serializers.CharField(max_length=120, trim_whitespace=True)
+    quantity = serializers.IntegerField(min_value=1, max_value=1_000_000)
+    location_code = serializers.CharField(max_length=10, trim_whitespace=True)
+
+    def validate_location_code(self, value: str) -> str:
+        return value.strip().upper()
+
+
+class LocationBriefSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Location
+        fields = ["code", "row", "col", "is_transfer_point"]
+
+
+class PalletOperationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Pallet
+        fields = [
+            "id",
+            "pallet_number",
+            "barcode",
+            "product_name",
+            "quantity",
+            "status",
+            "loaded_at",
+            "unloaded_at",
+        ]
+
+
+class StockOperationResponseSerializer(serializers.Serializer):
+    pallet = PalletOperationSerializer()
+    location = LocationBriefSerializer()
+

@@ -1,5 +1,22 @@
 from rest_framework.exceptions import APIException, ErrorDetail
+from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
+
+
+class WarehouseAPIError(APIException):
+    """Structured API error carrying HTTP status, error code, and field errors."""
+
+    def __init__(
+        self,
+        message: str,
+        code: str,
+        status_code: int = 400,
+        fields: dict[str, list[str]] | None = None,
+    ):
+        self.status_code = status_code
+        self.default_code = code
+        self.detail = message
+        self.fields = fields or {}
 
 
 def _normalize_fields(data: dict) -> dict[str, list[str]]:
@@ -20,6 +37,16 @@ def _normalize_fields(data: dict) -> dict[str, list[str]]:
 
 def custom_exception_handler(exc, context):
     """Return all API errors in the standard {code, message, fields} envelope."""
+    if isinstance(exc, WarehouseAPIError):
+        return Response(
+            {
+                "code": str(exc.default_code),
+                "message": str(exc.detail),
+                "fields": exc.fields,
+            },
+            status=exc.status_code,
+        )
+
     response = drf_exception_handler(exc, context)
     if response is None:
         return None

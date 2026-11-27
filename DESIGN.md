@@ -84,7 +84,7 @@ Interactive docs are served at `/api/docs/`.
 3. Pallet number and barcode are not already in stock.
 4. Quantity is a positive integer; text fields are non-empty and length-limited.
 
-The operation runs in `transaction.atomic` with `select_for_update` on the destination location. If two sessions target the same location, one succeeds and the other receives a clean 409. The database constraint remains the final guard.
+The operation runs in `transaction.atomic` with `select_for_update` on the destination location. If two sessions target the same location, one succeeds and the other receives a clean 409. The database constraint remains the final guard. (Row locking via `select_for_update` is effective on Postgres, while the partial unique constraints protect SQLite.)
 
 **Unload** requires an occupied storage location. Unloading an empty location returns 409 with a readable message.
 
