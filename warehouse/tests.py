@@ -981,3 +981,425 @@ class StockOperationsTests(TestCase):
             t.join()
 
         self.assertEqual(sorted(results), [201, 409])
+
+
+class DashboardTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_user(
+            username="dash_admin",
+            password="StrongPassword123!",
+            role=User.Role.ADMIN,
+        )
+        self.auditor = User.objects.create_user(
+            username="dash_auditor",
+            password="StrongPassword123!",
+            role=User.Role.AUDITOR,
+        )
+        self.tech = User.objects.create_user(
+            username="dash_tech",
+            password="StrongPassword123!",
+            role=User.Role.TECHNICIAN,
+        )
+        for col in ("A", "B", "C", "D", "E"):
+            for row in range(1, 6):
+                code = f"{col}{row}"
+                Location.objects.create(
+                    code=code,
+                    row=row,
+                    col=col,
+                    is_transfer_point=(code == "A1"),
+                )
+
+    def _auth(self, username: str):
+        res = self.client.post(
+            "/api/auth/login/",
+            {"username": username, "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {res.json()['access']}")
+
+    def test_dashboard_auth_and_role_permissions(self):
+        endpoints = (
+            "/api/dashboard/summary/",
+            "/api/dashboard/occupancy-history/",
+            "/api/dashboard/inventory/",
+            "/api/dashboard/activity/",
+        )
+        for url in endpoints:
+            self.assertEqual(self.client.get(url).status_code, 401)
+
+        self._auth("dash_tech")
+        for url in endpoints:
+            self.assertEqual(self.client.get(url).status_code, 403)
+
+        for username in ("dash_auditor", "dash_admin"):
+            self._auth(username)
+            for url in endpoints:
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_summary_metrics(self):
+        loc_b1 = Location.objects.get(code="B1")
+        loc_b2 = Location.objects.get(code="B2")
+        Pallet.objects.create(
+            pallet_number="PLT-S1",
+            barcode="BC-S1",
+            product_name="P1",
+            quantity=15,
+            location=loc_b1,
+            status=Pallet.Status.IN_STOCK,
+            loaded_by=self.tech,
+        )
+        Pallet.objects.create(
+            pallet_number="PLT-S2",
+            barcode="BC-S2",
+            product_name="P2",
+            quantity=25,
+            location=loc_b2,
+            status=Pallet.Status.IN_STOCK,
+            loaded_by=self.tech,
+        )
+
+        self._auth("dash_auditor")
+        res = self.client.get("/api/dashboard/summary/")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["storage_locations"], 24)
+        self.assertEqual(data["occupied"], 2)
+        self.assertEqual(data["free"], 22)
+        self.assertEqual(data["in_stock_pallets"], 2)
+        self.assertEqual(data["total_quantity_in_stock"], 40)
+        self.assertIn("generated_at", data)
+
+    def test_occupancy_history_fixture_math_validation_and_query_count(self):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        today = timezone.now().astimezone(kolkata).date()
+        day_minus_2 = today - timedelta(days=2)
+        day_minus_1 = today - timedelta(days=1)
+
+        loc_b1 = Location.objects.get(code="B1")
+        loc_b2 = Location.objects.get(code="B2")
+        loc_c1 = Location.objects.get(code="C1")
+        loc_c2 = Location.objects.get(code="C2")
+
+        # Pallet A: loaded day -2, still in stock
+        Pallet.objects.create(
+            pallet_number="PLT-A",
+            barcode="BC-A",
+            product_name="A",
+            quantity=10,
+            location=loc_b1,
+            status=Pallet.Status.IN_STOCK,
+            loaded_at=datetime.combine(day_minus_2, time(10, 0), tzinfo=kolkata),
+            loaded_by=self.tech,
+        )
+        # Pallet B: loaded & unloaded same day (day -2) -> 0 at EOD(day -2)
+        Pallet.objects.create(
+            pallet_number="PLT-B",
+            barcode="BC-B",
+            product_name="B",
+            quantity=10,
+            location=loc_b2,
+            status=Pallet.Status.UNLOADED,
+            loaded_at=datetime.combine(day_minus_2, time(9, 0), tzinfo=kolkata),
+            loaded_by=self.tech,
+            unloaded_at=datetime.combine(day_minus_2, time(18, 0), tzinfo=kolkata),
+            unloaded_by=self.tech,
+        )
+        # Pallet C: loaded day -2 22:00 IST, unloaded day -1 02:00 IST (spans midnight)
+        Pallet.objects.create(
+            pallet_number="PLT-C",
+            barcode="BC-C",
+            product_name="C",
+            quantity=10,
+            location=loc_c1,
+            status=Pallet.Status.UNLOADED,
+            loaded_at=datetime.combine(day_minus_2, time(22, 0), tzinfo=kolkata),
+            loaded_by=self.tech,
+            unloaded_at=datetime.combine(day_minus_1, time(2, 0), tzinfo=kolkata),
+            unloaded_by=self.tech,
+        )
+        # Pallet D: loaded today, in stock
+        Pallet.objects.create(
+            pallet_number="PLT-D",
+            barcode="BC-D",
+            product_name="D",
+            quantity=10,
+            location=loc_c2,
+            status=Pallet.Status.IN_STOCK,
+            loaded_at=timezone.now() - timedelta(minutes=10),
+            loaded_by=self.tech,
+        )
+
+        self._auth("dash_auditor")
+
+        for bad_days in ("0", "32", "abc"):
+            bad_res = self.client.get(f"/api/dashboard/occupancy-history/?days={bad_days}")
+            self.assertEqual(bad_res.status_code, 400)
+            self.assertEqual(set(bad_res.json().keys()), {"code", "message", "fields"})
+
+        with self.assertNumQueries(4):
+            res = self.client.get("/api/dashboard/occupancy-history/?days=3")
+
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertIn("definition", body)
+        self.assertIsInstance(body["definition"], str)
+        history = body["history"]
+        self.assertEqual(len(history), 3)
+
+        self.assertEqual(
+            history[0],
+            {"date": day_minus_2.isoformat(), "occupied": 2, "free": 22, "basis": "end_of_day"},
+        )
+        self.assertEqual(
+            history[1],
+            {"date": day_minus_1.isoformat(), "occupied": 1, "free": 23, "basis": "end_of_day"},
+        )
+        self.assertEqual(
+            history[2],
+            {"date": today.isoformat(), "occupied": 2, "free": 22, "basis": "live"},
+        )
+
+    def test_inventory_ordering_and_pagination(self):
+        for code, num in (("C2", "PLT-3"), ("A2", "PLT-1"), ("B1", "PLT-2")):
+            Pallet.objects.create(
+                pallet_number=num,
+                barcode=f"BC-{num}",
+                product_name="Prod",
+                quantity=5,
+                location=Location.objects.get(code=code),
+                status=Pallet.Status.IN_STOCK,
+                loaded_by=self.tech,
+            )
+
+        self._auth("dash_auditor")
+        res = self.client.get("/api/dashboard/inventory/?limit=2&offset=1")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["count"], 3)
+        self.assertEqual([r["location"] for r in data["results"]], ["A2", "C2"])
+        self.assertEqual(data["results"][0]["loaded_by"], "dash_tech")
+
+    def test_activity_ordering_and_limit(self):
+        loc_b1 = Location.objects.get(code="B1")
+        p = Pallet.objects.create(
+            pallet_number="PLT-ACT",
+            barcode="BC-ACT",
+            product_name="Act",
+            quantity=1,
+            location=loc_b1,
+            status=Pallet.Status.UNLOADED,
+            loaded_by=self.tech,
+            unloaded_by=self.tech,
+        )
+        t0 = timezone.now() - timedelta(hours=2)
+        t1 = timezone.now() - timedelta(hours=1)
+        t2 = timezone.now()
+        StockMovement.objects.create(
+            pallet=p, type="load", location=loc_b1, performed_by=self.tech, timestamp=t0
+        )
+        StockMovement.objects.create(
+            pallet=p, type="unload", location=loc_b1, performed_by=self.tech, timestamp=t1
+        )
+        StockMovement.objects.create(
+            pallet=p, type="load", location=loc_b1, performed_by=self.admin, timestamp=t2
+        )
+
+        self._auth("dash_auditor")
+        self.assertEqual(
+            self.client.get("/api/dashboard/activity/?limit=101").status_code, 400
+        )
+        res = self.client.get("/api/dashboard/activity/?limit=2")
+        self.assertEqual(res.status_code, 200)
+        results = res.json()["results"]
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["performed_by"], "dash_admin")
+        self.assertEqual(results[1]["type"], "unload")
+
+
+class UserManagementTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_user(
+            username="um_admin",
+            password="StrongPassword123!",
+            role=User.Role.ADMIN,
+        )
+        self.auditor = User.objects.create_user(
+            username="um_auditor",
+            password="StrongPassword123!",
+            role=User.Role.AUDITOR,
+        )
+        self.tech = User.objects.create_user(
+            username="um_tech",
+            password="StrongPassword123!",
+            role=User.Role.TECHNICIAN,
+        )
+
+    def _auth(self, username: str, password: str = "StrongPassword123!") -> str:
+        res = self.client.post(
+            "/api/auth/login/",
+            {"username": username, "password": password},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        token = res.json()["access"]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        return token
+
+    def test_permissions_on_user_endpoints(self):
+        for url in ("/api/users/", f"/api/users/{self.tech.id}/"):
+            self.assertEqual(self.client.get(url).status_code, 401)
+        self.assertEqual(
+            self.client.post(f"/api/users/{self.tech.id}/reset-password/", {}, format="json").status_code,
+            401,
+        )
+
+        for non_admin in ("um_auditor", "um_tech"):
+            self._auth(non_admin)
+            self.assertEqual(self.client.get("/api/users/").status_code, 403)
+            self.assertEqual(self.client.post("/api/users/", {}, format="json").status_code, 403)
+            self.assertEqual(self.client.get(f"/api/users/{self.tech.id}/").status_code, 403)
+            self.assertEqual(self.client.patch(f"/api/users/{self.tech.id}/", {}, format="json").status_code, 403)
+            self.assertEqual(
+                self.client.post(f"/api/users/{self.tech.id}/reset-password/", {}, format="json").status_code,
+                403,
+            )
+
+    def test_create_user_validation_role_restriction_and_no_password_leak(self):
+        self._auth("um_admin")
+
+        # Cannot create admin
+        res = self.client.post(
+            "/api/users/",
+            {
+                "username": "new_admin",
+                "password": "StrongPassword123!",
+                "role": "admin",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["code"], "role_not_allowed")
+
+        # Password validation (too short / too long)
+        for bad_pw in ("short11char", "x" * 129):
+            res = self.client.post(
+                "/api/users/",
+                {"username": "new_tech", "password": bad_pw, "role": "technician"},
+                format="json",
+            )
+            self.assertEqual(res.status_code, 400)
+            self.assertIn("password", res.json()["fields"])
+
+        # Valid create
+        ok = self.client.post(
+            "/api/users/",
+            {
+                "username": "new_tech",
+                "password": "ValidTechPassword123!",
+                "role": "technician",
+            },
+            format="json",
+        )
+        self.assertEqual(ok.status_code, 201)
+        self.assertNotIn("password", ok.json())
+        self.assertEqual(ok.json()["role"], "technician")
+
+        list_res = self.client.get("/api/users/")
+        self.assertEqual(list_res.status_code, 200)
+        for item in list_res.json():
+            self.assertNotIn("password", item)
+
+    def test_patch_delete_405_reset_password_and_safeguards(self):
+        second_admin = User.objects.create_user(
+            username="um_admin2",
+            password="StrongPassword123!",
+            role=User.Role.ADMIN,
+        )
+        self._auth("um_admin")
+
+        # DELETE is 405
+        del_res = self.client.delete(f"/api/users/{self.tech.id}/")
+        self.assertEqual(del_res.status_code, 405)
+        self.assertEqual(set(del_res.json().keys()), {"code", "message", "fields"})
+
+        # Admin cannot deactivate self
+        res = self.client.patch(
+            f"/api/users/{self.admin.id}/",
+            {"is_active": False},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["code"], "cannot_deactivate_self")
+
+        # Admin cannot change own role
+        res = self.client.patch(
+            f"/api/users/{self.admin.id}/",
+            {"role": "auditor"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["code"], "cannot_change_own_role")
+
+        # Admin cannot change another admin's role
+        res = self.client.patch(
+            f"/api/users/{second_admin.id}/",
+            {"role": "technician"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["code"], "cannot_change_admin_role")
+
+        # Cannot promote non-admin to admin
+        res = self.client.patch(
+            f"/api/users/{self.tech.id}/",
+            {"role": "admin"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.json()["code"], "role_not_allowed")
+
+        # Reset password
+        bad_reset = self.client.post(
+            f"/api/users/{self.tech.id}/reset-password/",
+            {"password": "short"},
+            format="json",
+        )
+        self.assertEqual(bad_reset.status_code, 400)
+
+        ok_reset = self.client.post(
+            f"/api/users/{self.tech.id}/reset-password/",
+            {"password": "BrandNewTechPassword123!"},
+            format="json",
+        )
+        self.assertEqual(ok_reset.status_code, 204)
+        self.assertTrue(
+            User.objects.get(id=self.tech.id).check_password("BrandNewTechPassword123!")
+        )
+
+    def test_deactivated_user_token_stops_working(self):
+        tech_client = APIClient()
+        login_res = tech_client.post(
+            "/api/auth/login/",
+            {"username": "um_tech", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(login_res.status_code, 200)
+        tech_client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {login_res.json()['access']}"
+        )
+        self.assertEqual(tech_client.get("/api/auth/me/").status_code, 200)
+
+        self._auth("um_admin")
+        patch_res = self.client.patch(
+            f"/api/users/{self.tech.id}/",
+            {"is_active": False},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertFalse(patch_res.json()["is_active"])
+
+        self.assertEqual(tech_client.get("/api/auth/me/").status_code, 401)
