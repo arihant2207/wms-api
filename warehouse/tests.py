@@ -10,11 +10,15 @@ from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
-from rest_framework.test import APIClient
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
+from rest_framework.views import APIView
 
 from .models import Location, Pallet, Shuttle, StockMovement
+from .permissions import IsAdmin, IsAuditorOrAdmin, IsTechnicianOrAdmin
 
 User = get_user_model()
 
@@ -372,3 +376,249 @@ class SeedDemoTests(TestCase):
             eod_counts.append(count)
 
         self.assertGreater(len(set(eod_counts)), 1, f"Expected varying EOD counts, got {eod_counts}")
+
+
+class ApiFoundationTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_user(
+            username="admin_u",
+            password="StrongPassword123!",
+            role=User.Role.ADMIN,
+        )
+        self.auditor = User.objects.create_user(
+            username="auditor_u",
+            password="StrongPassword123!",
+            role=User.Role.AUDITOR,
+        )
+        self.tech = User.objects.create_user(
+            username="tech_u",
+            password="StrongPassword123!",
+            role=User.Role.TECHNICIAN,
+        )
+        for col in ("A", "B", "C", "D", "E"):
+            for row in range(1, 6):
+                code = f"{col}{row}"
+                Location.objects.create(
+                    code=code,
+                    row=row,
+                    col=col,
+                    is_transfer_point=(code == "A1"),
+                )
+        self.shuttle = Shuttle.objects.create(
+            identifier="SHUTTLE-01",
+            status="idle",
+            battery_percent=87,
+        )
+
+    def _login(self, username: str, password: str = "StrongPassword123!") -> str:
+        res = self.client.post(
+            "/api/auth/login/",
+            {"username": username, "password": password},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        return res.json()["access"]
+
+    def _assert_error_envelope(self, response, expected_status: int):
+        self.assertEqual(response.status_code, expected_status)
+        body = response.json()
+        self.assertEqual(set(body.keys()), {"code", "message", "fields"})
+        self.assertIsInstance(body["code"], str)
+        self.assertIsInstance(body["message"], str)
+        self.assertIsInstance(body["fields"], dict)
+        return body
+
+    def test_unauthenticated_requests_return_401_standard_error_body(self):
+        for path in ("/api/auth/me/", "/api/locations/", "/api/shuttle/"):
+            res = self.client.get(path)
+            self._assert_error_envelope(res, 401)
+
+    def test_login_success_refresh_and_me(self):
+        res = self.client.post(
+            "/api/auth/login/",
+            {"username": "auditor_u", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        tokens = res.json()
+        self.assertIn("access", tokens)
+        self.assertIn("refresh", tokens)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+        me_res = self.client.get("/api/auth/me/")
+        self.assertEqual(me_res.status_code, 200)
+        self.assertEqual(
+            me_res.json(),
+            {"username": "auditor_u", "role": User.Role.AUDITOR},
+        )
+
+        refresh_res = self.client.post(
+            "/api/auth/refresh/",
+            {"refresh": tokens["refresh"]},
+            format="json",
+        )
+        self.assertEqual(refresh_res.status_code, 200)
+        self.assertIn("access", refresh_res.json())
+
+    def test_login_rejects_wrong_credentials_and_inactive_users_with_standard_error(self):
+        bad_res = self.client.post(
+            "/api/auth/login/",
+            {"username": "tech_u", "password": "WrongPassword123!"},
+            format="json",
+        )
+        self._assert_error_envelope(bad_res, 401)
+
+        missing_fields_res = self.client.post("/api/auth/login/", {}, format="json")
+        body = self._assert_error_envelope(missing_fields_res, 400)
+        self.assertIn("username", body["fields"])
+        self.assertIn("password", body["fields"])
+
+        self.tech.is_active = False
+        self.tech.save(update_fields=["is_active"])
+        inactive_res = self.client.post(
+            "/api/auth/login/",
+            {"username": "tech_u", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self._assert_error_envelope(inactive_res, 401)
+
+    def test_token_stops_working_after_user_deactivation(self):
+        token = self._login("tech_u")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+
+        self.tech.is_active = False
+        self.tech.save(update_fields=["is_active"])
+
+        res = self.client.get("/api/auth/me/")
+        self._assert_error_envelope(res, 401)
+
+    def test_permission_classes_and_403_standard_error_body(self):
+        class AdminOnlyView(APIView):
+            permission_classes = [IsAuthenticated, IsAdmin]
+
+            def get(self, request):
+                return Response({"ok": True})
+
+        class TechOrAdminView(APIView):
+            permission_classes = [IsAuthenticated, IsTechnicianOrAdmin]
+
+            def get(self, request):
+                return Response({"ok": True})
+
+        class AuditorOrAdminView(APIView):
+            permission_classes = [IsAuthenticated, IsAuditorOrAdmin]
+
+            def get(self, request):
+                return Response({"ok": True})
+
+        factory = APIRequestFactory()
+        cases = [
+            (AdminOnlyView.as_view(), self.admin, 200),
+            (AdminOnlyView.as_view(), self.auditor, 403),
+            (AdminOnlyView.as_view(), self.tech, 403),
+            (TechOrAdminView.as_view(), self.admin, 200),
+            (TechOrAdminView.as_view(), self.tech, 200),
+            (TechOrAdminView.as_view(), self.auditor, 403),
+            (AuditorOrAdminView.as_view(), self.admin, 200),
+            (AuditorOrAdminView.as_view(), self.auditor, 200),
+            (AuditorOrAdminView.as_view(), self.tech, 403),
+        ]
+        for view_fn, user, expected_status in cases:
+            req = factory.get("/api/test-perm/")
+            force_authenticate(req, user=user)
+            res = view_fn(req)
+            self.assertEqual(res.status_code, expected_status)
+            if expected_status == 403:
+                self.assertEqual(set(res.data.keys()), {"code", "message", "fields"})
+
+    def test_locations_payload_ordering_states_unloaded_and_query_count(self):
+        loc_b2 = Location.objects.get(code="B2")
+        loc_c3 = Location.objects.get(code="C3")
+        in_stock_pallet = Pallet.objects.create(
+            pallet_number="PLT-100",
+            barcode="BC-100",
+            product_name="Bearings",
+            quantity=25,
+            location=loc_b2,
+            status=Pallet.Status.IN_STOCK,
+            loaded_by=self.tech,
+        )
+        Pallet.objects.create(
+            pallet_number="PLT-099",
+            barcode="BC-099",
+            product_name="Old Sensors",
+            quantity=10,
+            location=loc_c3,
+            status=Pallet.Status.UNLOADED,
+            loaded_by=self.tech,
+            unloaded_at=timezone.now(),
+            unloaded_by=self.tech,
+        )
+
+        token = self._login("tech_u")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        with self.assertNumQueries(3):
+            res = self.client.get("/api/locations/")
+
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIn("server_time", data)
+        locations = data["locations"]
+        self.assertEqual(len(locations), 25)
+
+        expected_codes = [
+            f"{col}{row}" for row in range(1, 6) for col in ("A", "B", "C", "D", "E")
+        ]
+        self.assertEqual([loc["code"] for loc in locations], expected_codes)
+
+        by_code = {loc["code"]: loc for loc in locations}
+        self.assertEqual(by_code["A1"]["state"], "transfer")
+        self.assertTrue(by_code["A1"]["is_transfer_point"])
+        self.assertIsNone(by_code["A1"]["pallet"])
+
+        self.assertEqual(by_code["B2"]["state"], "occupied")
+        self.assertEqual(
+            set(by_code["B2"]["pallet"].keys()),
+            {"id", "pallet_number", "barcode", "product_name", "quantity", "loaded_at"},
+        )
+        self.assertEqual(by_code["B2"]["pallet"]["id"], in_stock_pallet.id)
+        self.assertEqual(by_code["B2"]["pallet"]["pallet_number"], "PLT-100")
+
+        self.assertEqual(by_code["C3"]["state"], "free")
+        self.assertIsNone(by_code["C3"]["pallet"])
+
+    def test_shuttle_readable_by_all_roles(self):
+        for username in ("admin_u", "auditor_u", "tech_u"):
+            token = self._login(username)
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+            res = self.client.get("/api/shuttle/")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(
+                res.json(),
+                {"identifier": "SHUTTLE-01", "status": "idle", "battery_percent": 87},
+            )
+
+    def test_schema_and_docs_endpoints(self):
+        schema_res = self.client.get("/api/schema/")
+        self.assertEqual(schema_res.status_code, 200)
+        docs_res = self.client.get("/api/docs/")
+        self.assertEqual(docs_res.status_code, 200)
+
+    @override_settings(CORS_ALLOWED_ORIGINS=["http://localhost:5173"])
+    def test_cors_allows_configured_origin_and_authorization_header(self):
+        res = self.client.options(
+            "/api/locations/",
+            HTTP_ORIGIN="http://localhost:5173",
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="GET",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS="authorization",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            res.headers.get("Access-Control-Allow-Origin"),
+            "http://localhost:5173",
+        )
+        allow_headers = res.headers.get("Access-Control-Allow-Headers", "").lower()
+        self.assertIn("authorization", allow_headers)

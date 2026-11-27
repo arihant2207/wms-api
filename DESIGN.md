@@ -59,16 +59,16 @@ React + TypeScript (Vite)  --HTTPS/JSON-->  Django REST Framework API  -->  Rela
 ## 5. API (planned)
 
 ```
-POST /api/auth/login | /api/auth/refresh      GET /api/auth/me
+POST /api/auth/login/ | /api/auth/refresh/    GET /api/auth/me/
 GET  /api/locations/                          map data (polled)
 POST /api/pallets/load/                       technician, admin
 POST /api/locations/{code}/unload/            technician, admin
 GET  /api/shuttle/                            all roles
-GET  /api/dashboard/summary                   auditor, admin
-GET  /api/dashboard/occupancy-history         auditor, admin
-GET  /api/dashboard/inventory                 auditor, admin
-GET  /api/dashboard/activity                  auditor, admin
-     /api/users/  (+ reset-password)          admin
+GET  /api/dashboard/summary/                  auditor, admin
+GET  /api/dashboard/occupancy-history/        auditor, admin
+GET  /api/dashboard/inventory/                auditor, admin
+GET  /api/dashboard/activity/                 auditor, admin
+     /api/users/  (+ reset-password/)         admin
 GET  /health/                                 unauthenticated
 ```
 
