@@ -1,8 +1,15 @@
 # IITB Warehouse Management System (WMS)
 
-Django 5 + Django REST Framework backend for the 5x5 grid Warehouse Management System.
+Django 5 + Django REST Framework backend for the 5×5 grid Warehouse Management System.
 
-## Setup
+## Live Deployment
+
+- **API**: `https://wms-api-v9qu.onrender.com` (Swagger UI at `/api/docs/`, health check at `/health/`)
+- **UI**: `https://wms-ui-olive.vercel.app`
+
+> **Note:** The API runs on Render's free tier and sleeps when idle, so the first request after inactivity can be slow (cold start).
+
+## Setup (Local)
 
 1. Create and activate a virtual environment:
    ```powershell
@@ -14,10 +21,9 @@ Django 5 + Django REST Framework backend for the 5x5 grid Warehouse Management S
    pip install -r requirements.txt
    ```
 3. Configure environment variables (see `.env.example`):
-   - `DJANGO_SECRET_KEY` (required when `DJANGO_DEBUG` is false)
-   - `DJANGO_DEBUG` (`true`/`false`, default `false`)
-   - `DJANGO_ALLOWED_HOSTS` (comma-separated, default `localhost,127.0.0.1`)
-   - `CORS_ALLOWED_ORIGINS` (comma-separated)
+   - `DJANGO_DEBUG=true` is **only for local runs** (when `DJANGO_DEBUG` is unset or `false`, `DJANGO_SECRET_KEY` is required).
+   - `DJANGO_ALLOWED_HOSTS` (default `localhost,127.0.0.1`)
+   - `CORS_ALLOWED_ORIGINS` (e.g. `http://localhost:5173`)
    - `SQLITE_PATH` (local SQLite path, default `db.sqlite3`)
    - `DATABASE_URL` (Postgres connection string when hosted; overrides `SQLITE_PATH`)
 
@@ -26,7 +32,9 @@ Django 5 + Django REST Framework backend for the 5x5 grid Warehouse Management S
    - `EVAL_AUDITOR_USERNAME` / `EVAL_AUDITOR_PASSWORD`
    - `EVAL_TECHNICIAN_USERNAME` / `EVAL_TECHNICIAN_PASSWORD`
 
-## Run & Test
+## Run & Test (Local)
+
+Run migrations **before** `seed_demo` (`seed_demo` fails without `migrate`, without all 6 `EVAL_*` variables, and without `DJANGO_SECRET_KEY` when `DJANGO_DEBUG` is unset/false):
 
 ```powershell
 python manage.py migrate --noinput
@@ -35,12 +43,17 @@ python manage.py test
 python manage.py runserver
 ```
 
+These setup steps match `evaluation.json` (`DJANGO_DEBUG="true"`, `migrate --noinput` followed by `seed_demo`, readiness at `/health/`).
+
 ## Endpoints
 
 - `GET /health/` — Unauthenticated health check (`{"status": "ok"}`).
+- `GET /api/schema/` — OpenAPI 3 schema.
 - `GET /api/docs/` — Swagger UI OpenAPI documentation.
 
 ## Deployment
+
+Hosted deployment uses `DJANGO_DEBUG=false`.
 
 ### Environment Variables
 
@@ -49,10 +62,10 @@ Set these environment variables in your hosting provider (never commit real secr
 | Variable | Required | Description | Example / Placeholder |
 | --- | --- | --- | --- |
 | `DJANGO_SECRET_KEY` | Yes (when `DJANGO_DEBUG=false`) | Django cryptographic signing key | `replace-with-long-random-secret` |
-| `DJANGO_DEBUG` | No (default `false`) | Enable debug mode (`true` / `false`) | `false` |
-| `DJANGO_ALLOWED_HOSTS` | Yes in prod | Comma-separated allowed hostnames | `api.example.com` |
-| `CORS_ALLOWED_ORIGINS` | Yes in prod | Comma-separated frontend origins | `https://app.example.com` |
-| `CSRF_TRUSTED_ORIGINS` | Optional | Comma-separated trusted origins for CSRF | `https://app.example.com` |
+| `DJANGO_DEBUG` | No (default `false`) | Must be `false` in hosted deployment (`true` only locally) | `false` |
+| `DJANGO_ALLOWED_HOSTS` | Yes in prod | Comma-separated allowed hostnames | `wms-api-v9qu.onrender.com` |
+| `CORS_ALLOWED_ORIGINS` | Yes in prod | Comma-separated frontend origins | `https://wms-ui-olive.vercel.app` |
+| `CSRF_TRUSTED_ORIGINS` | Optional | Comma-separated trusted origins for CSRF | `https://wms-ui-olive.vercel.app` |
 | `DATABASE_URL` | Yes in prod | Postgres connection URL (Neon `sslmode=require` supported) | `postgres://user:pass@host/db?sslmode=require` |
 | `DATABASE_SSL_REQUIRE` | Optional | Force SSL for Postgres connections | `true` |
 | `DJANGO_SECURE_SSL_REDIRECT` | Optional (default `false`) | Redirect HTTP to HTTPS and enable secure cookies behind proxy | `true` |
@@ -87,4 +100,10 @@ python manage.py migrate --noinput
 python manage.py seed_demo
 ```
 
+## Verification Record
 
+- **Local:** 41 backend tests ran `OK` with 1 skipped (the Postgres concurrency test). 21 frontend tests passed.
+- **Clean clone (local SQLite, using the existing virtualenv, so `pip install` was not tested):** after `migrate`, `seed_demo` succeeded with temporary `EVAL_*` values, and `/health/` returned `ok`.
+- **Hosted (Neon Postgres), checked manually:** `load`, `unload`, `location_occupied`, `pallet_number_in_use`, `barcode_in_use`, `transfer_point_not_storage`, `location_empty`.
+- **Hosted UI, checked manually:** all three roles (`admin`, `auditor`, `technician`).
+- **Not verified:** real concurrent requests on Postgres, and the `IntegrityError` fallback path.
