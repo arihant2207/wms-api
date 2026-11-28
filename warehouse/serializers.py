@@ -1,8 +1,35 @@
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
+from rest_framework.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
+from rest_framework_simplejwt.utils import get_md5_hash_password
 
 from .models import Location, Pallet, Shuttle, StockMovement, User
+
+
+class RevokeAwareTokenRefreshSerializer(TokenRefreshSerializer):
+    """Enforce SimpleJWT's CHECK_REVOKE_TOKEN on refresh tokens."""
+
+    def validate(self, attrs):
+        data = super().validate(attrs)
+        if jwt_settings.CHECK_REVOKE_TOKEN:
+            refresh = self.token_class(attrs["refresh"])
+            user_id = refresh.payload.get(jwt_settings.USER_ID_CLAIM)
+            if user_id:
+                user = User.objects.filter(
+                    **{jwt_settings.USER_ID_FIELD: user_id}
+                ).first()
+                if user is not None and (
+                    refresh.get(jwt_settings.REVOKE_TOKEN_CLAIM)
+                    != get_md5_hash_password(user.password)
+                ):
+                    raise AuthenticationFailed(
+                        "The user's password has been changed.",
+                        code="password_changed",
+                    )
+        return data
 
 
 class AuthMeSerializer(serializers.Serializer):
@@ -173,6 +200,10 @@ class UserSerializer(serializers.ModelSerializer):
 
 
 def _validate_user_password(password: str, user: User | None = None) -> str:
+    if password != password.strip():
+        raise serializers.ValidationError(
+            "Password must not start or end with whitespace."
+        )
     if len(password) > 128:
         raise serializers.ValidationError(
             "Password must be at most 128 characters long."

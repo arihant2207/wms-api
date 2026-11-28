@@ -52,9 +52,10 @@ React + TypeScript (Vite)  --HTTPS/JSON-->  Django REST Framework API  -->  Rela
 
 - Every endpoint has a role-based permission class (`IsTechnicianOrAdmin`, `IsAuditorOrAdmin`, `IsAdmin`, or authenticated for read-only map/shuttle/me). Missing or invalid token gives `401`; insufficient role gives `403`.
 - Removing a user's access means setting `is_active = false` (history is kept). Deactivated users are rejected on the next request.
+- Password reset revokes previously issued access and refresh tokens: SimpleJWT `CHECK_REVOKE_TOKEN` is enabled (`hash_password` claim checked on access tokens), and `RevokeAwareTokenRefreshSerializer` enforces the same claim on `POST /api/auth/refresh/` (which SimpleJWT's built-in `TokenRefreshSerializer` does not check).
 - Admins can create and assign only `auditor` and `technician` roles (`role_not_allowed` otherwise). Admin accounts are created by `seed_demo`.
 - Safeguards: an admin cannot change their own role (`cannot_change_own_role`), an admin account's role cannot be changed (`cannot_change_admin_role`), an admin cannot deactivate their own account (`cannot_deactivate_self`), and the last active admin cannot be deactivated (`cannot_deactivate_last_admin`).
-- Password policy: 12–128 characters, no whitespace in `seed_demo`, plus Django's built-in password validators (`UserAttributeSimilarityValidator`, `MinimumLengthValidator(12)`, `CommonPasswordValidator`, `NumericPasswordValidator`).
+- Password policy: 12–128 characters, no leading or trailing whitespace on user create and password reset (and no whitespace in `seed_demo`), plus Django's built-in password validators (`UserAttributeSimilarityValidator`, `MinimumLengthValidator(12)`, `CommonPasswordValidator`, `NumericPasswordValidator`).
 
 ## 5. API
 
@@ -77,6 +78,8 @@ POST /api/users/{id}/reset-password/          admin
 ```
 
 All errors use one shape: `{ "code": "...", "message": "...", "fields": { "field": ["..."] } }`.
+
+`POST /api/auth/login/` is rate-limited via DRF `ScopedRateThrottle` (`throttle_scope = "login"`, default `10/min`, configurable via `LOGIN_THROTTLE_RATE`); 429 responses use the same `{code, message, fields}` format (`code: "throttled"`). HSTS is controlled by `DJANGO_SECURE_HSTS_SECONDS` (default `0`) when `DJANGO_DEBUG=false`.
 
 ## 6. Workflows and validation
 
@@ -128,6 +131,13 @@ All errors use one shape: `{ "code": "...", "message": "...", "fields": { "field
 
 - Server-sent events or WebSockets for instant updates.
 - Audit-log filtering and export.
-- Rate limiting and lockout on login.
+- Account lockout on repeated failed logins.
 - Multiple warehouses and shuttles; dynamic grid size.
 - Pagination for activity at larger scale.
+
+## 11. Known limitations
+
+- **Public API docs:** `/api/schema/` and `/api/docs/` are unauthenticated (`AllowAny`).
+- **Default `/admin/` path:** Django admin is mounted at `/admin/`.
+- **In-memory per-process throttling:** `ScopedRateThrottle` uses Django's default `LocMemCache`, which is per-process and not shared across multiple workers. In addition, DRF's `NUM_PROXIES` is left unset (`None`) rather than guessing the proxy hop count: when `NUM_PROXIES` is `None`, DRF's `BaseThrottle.get_ident()` uses the entire `X-Forwarded-For` header string if present (otherwise `REMOTE_ADDR`), which relies on the reverse proxy to strip or normalize spoofed `X-Forwarded-For` headers.
+- **Not verified:** Real Postgres concurrency and the `IntegrityError` fallback path are not verified.

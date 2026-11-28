@@ -70,6 +70,8 @@ Set these environment variables in your hosting provider (never commit real secr
 | `DATABASE_SSL_REQUIRE` | Optional | Force SSL for Postgres connections | `true` |
 | `DJANGO_SECURE_SSL_REDIRECT` | Optional (default `false`) | Redirect HTTP to HTTPS and enable secure cookies behind proxy | `true` |
 | `DJANGO_SECURE_COOKIES` | Optional | Independently enable `SESSION_COOKIE_SECURE` and `CSRF_COOKIE_SECURE` | `true` |
+| `DJANGO_SECURE_HSTS_SECONDS` | Optional (default `0`) | `Strict-Transport-Security` max-age in seconds when `DJANGO_DEBUG=false` | `0` |
+| `LOGIN_THROTTLE_RATE` | Optional (default `10/min`) | DRF scoped rate limit for `POST /api/auth/login/` | `10/min` |
 | `EVAL_ADMIN_USERNAME` | For `seed_demo` | Initial admin username | `admin` |
 | `EVAL_ADMIN_PASSWORD` | For `seed_demo` | Initial admin password (12–128 chars, no whitespace) | `replace-with-strong-password` |
 | `EVAL_AUDITOR_USERNAME` | For `seed_demo` | Initial auditor username | `auditor` |
@@ -106,4 +108,10 @@ python manage.py seed_demo
 - **Clean clone (local SQLite, using the existing virtualenv, so `pip install` was not tested):** after `migrate`, `seed_demo` succeeded with temporary `EVAL_*` values, and `/health/` returned `ok`.
 - **Hosted (Neon Postgres), checked manually:** `load`, `unload`, `location_occupied`, `pallet_number_in_use`, `barcode_in_use`, `transfer_point_not_storage`, `location_empty`.
 - **Hosted UI, checked manually:** all three roles (`admin`, `auditor`, `technician`).
-- **Not verified:** real concurrent requests on Postgres, and the `IntegrityError` fallback path.
+
+## Known limitations
+
+- **Public API docs:** `/api/schema/` and `/api/docs/` are unauthenticated (`AllowAny`).
+- **Default `/admin/` path:** Django admin is mounted at the default `/admin/` URL.
+- **In-memory per-process throttling:** `POST /api/auth/login/` uses DRF `ScopedRateThrottle` backed by Django's default in-memory cache (`LocMemCache`), which is per-process and not shared across multiple workers. `NUM_PROXIES` is also left unset (`None`) rather than guessing the reverse-proxy hop count, so client IP identification from `X-Forwarded-For` depends on the hosting proxy stripping or normalizing client-supplied headers.
+- **Not verified:** Real Postgres concurrency and the `IntegrityError` fallback path are not verified.

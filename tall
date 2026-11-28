@@ -1,0 +1,187 @@
+warning: in the working copy of 'DESIGN.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'README.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'evaluation.json', LF will be replaced by CRLF the next time Git touches it
+[1mdiff --git a/DESIGN.md b/DESIGN.md[m
+[1mindex 990253e..b00c269 100644[m
+[1m--- a/DESIGN.md[m
+[1m+++ b/DESIGN.md[m
+[36m@@ -1,36 +1,36 @@[m
+ # DESIGN.md — Warehouse Management System[m
+ [m
+[31m-> DRAFT written before implementation. Update every section to match what is actually built before submission. Anything marked (DECIDE) is a choice still open.[m
+[32m+[m[32m> Updated to reflect the implemented system.[m
+ [m
+ ## 1. Interpretation of the brief[m
+ [m
+[31m-A small warehouse is modelled as a 5×5 grid (columns A–E, rows 1–5). A1 is the transfer point; the other 24 locations are storage locations that hold at most one pallet each.[m
+[32m+[m[32mA small warehouse is modelled as a 5×5 grid (columns A–E, rows 1–5). `A1` is the transfer point; the other 24 locations are storage locations that hold at most one pallet each.[m
+ [m
+[31m-- **Load** = a pallet is created at A1 and moved to a chosen free storage location. Operations are instant, with no shuttle simulation.[m
+[31m-- **Unload** = the pallet returns to A1 and leaves warehouse stock. A1 holds nothing afterwards, so no "clear tray" step exists.[m
+[31m-- Three roles: Admin, Auditor, Technician. Access rules are enforced on the backend; the UI only mirrors them.[m
+[32m+[m[32m- **Load** = a pallet is created at `A1` and moved to a chosen free storage location. Operations are instant, with no shuttle simulation.[m
+[32m+[m[32m- **Unload** = the pallet returns to `A1` and leaves warehouse stock. `A1` holds nothing afterwards, so no "clear tray" step exists.[m
+[32m+[m[32m- Three roles: `admin`, `auditor`, `technician`. Access rules are enforced on the backend; the UI only mirrors them.[m
+ - Synthetic data only. No hardware integration.[m
+ [m
+ ## 2. Architecture[m
+ [m
+ ```[m
+ React + TypeScript (Vite)  --HTTPS/JSON-->  Django REST Framework API  -->  Relational DB[m
+[31m-   TanStack Query polling                    JWT auth, role permissions      SQLite (local) / Postgres (hosted)[m
+[32m+[m[32m   fetch + interval polling                 JWT auth (SimpleJWT)           SQLite (local) / Neon Postgres (hosted)[m
+ ```[m
+ [m
+[31m-- UI and API are separate repositories and are deployed separately.[m
+[32m+[m[32m- UI (`https://wms-ui-olive.vercel.app`) and API (`https://wms-api-v9qu.onrender.com`) are separate repositories and are deployed separately.[m
+ - The database is the single source of truth. The UI never computes stock state itself.[m
+[31m-- Live updates use polling (every ~4 s, paused while the tab is hidden). This meets the 5-second requirement, keeps the API stateless, and runs on free hosting. Server-sent events or WebSockets are the upgrade path (see section 10).[m
+[32m+[m[32m- Live updates use polling paused while the tab is hidden (`document.visibilityState === "hidden"`): every **10 s** on `/operations` and every **30 s** on `/dashboard`. Server-sent events or WebSockets are the upgrade path (see section 10).[m
+ [m
+ ## 3. Data model[m
+ [m
+ | Table | Key fields |[m
+ | --- | --- |[m
+[31m-| User | username, password, role (admin / auditor / technician), is_active |[m
+[31m-| Location | code (A1–E5, unique), row, col, is_transfer_point |[m
+[31m-| Pallet | pallet_number, barcode, product_name, quantity, location (FK), status (in_stock / unloaded), loaded_at, loaded_by, unloaded_at, unloaded_by |[m
+[31m-| StockMovement | pallet, type (load / unload), location, performed_by, timestamp |[m
+[31m-| Shuttle | identifier, status, battery_percent |[m
+[32m+[m[32m| User | `username`, `password`, `role` (`admin` / `auditor` / `technician`), `is_active`, `date_joined` |[m
+[32m+[m[32m| Location | `code` (`A1`–`E5`, unique), `row`, `col`, `is_transfer_point` |[m
+[32m+[m[32m| Pallet | `pallet_number`, `barcode`, `product_name`, `quantity`, `location` (FK), `status` (`in_stock` / `unloaded`), `loaded_at`, `loaded_by`, `unloaded_at`, `unloaded_by` |[m
+[32m+[m[32m| StockMovement | `pallet`, `type` (`load` / `unload`), `location`, `performed_by`, `timestamp` |[m
+[32m+[m[32m| Shuttle | `identifier`, `status`, `battery_percent` |[m
+ [m
+ **Database-level constraints (the safety net behind application checks):**[m
+ [m
+[36m@@ -39,79 +39,90 @@[m [mReact + TypeScript (Vite)  --HTTPS/JSON-->  Django REST Framework API  -->  Rela[m
+ 3. `barcode` unique among in-stock pallets.[m
+ 4. `quantity > 0` (check constraint).[m
+ [m
+[31m-**Unload keeps the pallet row** (status = unloaded, `unloaded_at` set) instead of deleting it. This preserves the audit trail and makes the history chart computable. A pallet number or barcode may be reused after the pallet has been unloaded, because a real pallet can return to the warehouse.[m
+[32m+[m[32m**Unload keeps the pallet row** (`status = unloaded`, `unloaded_at` set) instead of deleting it. This preserves the audit trail and makes the history chart computable. A pallet number or barcode may be reused after the pallet has been unloaded, because a real pallet can return to the warehouse.[m
+ [m
+ ## 4. Roles and permissions[m
+ [m
+ | Capability | Admin | Auditor | Technician |[m
+ | --- | --- | --- | --- |[m
+ | View map, pallet details, shuttle status | yes | yes | yes |[m
+[31m-| Load / Unload | yes | no | yes |[m
+[31m-| Auditor dashboard | yes | yes | no |[m
+[31m-| User administration | yes | no | no |[m
+[32m+[m[32m| Load / Unload (`/operations`) | yes | no | yes |[m
+[32m+[m[32m| Auditor dashboard (`/dashboard`) | yes | yes | no |[m
+[32m+[m[32m| User administration (`/admin/users`) | yes | no | no |[m
+ [m
+[31m-- Every endpoint has a role-based permission class. Missing or invalid token gives 401; insufficient role gives 403.[m
+[32m+[m[32m- Every endpoint has a role-based permission class (`IsTechnicianOrAdmin`, `IsAuditorOrAdmin`, `IsAdmin`, or authenticated for read-only map/shuttle/me). Missing or invalid token gives `401`; insufficient role gives `403`.[m
+ - Removing a user's access means setting `is_active = false` (history is kept). Deactivated users are rejected on the next request.[m
+[31m-- Admins can assign only the auditor and technician roles. Admin accounts are created by the seed command. (DECIDE)[m
+[31m-- Safeguards: an admin cannot deactivate or demote themselves, and the last active admin cannot be removed.[m
+[31m-- Password policy: minimum 12 characters.[m
+[32m+[m[32m- Admins can create and assign only `auditor` and `technician` roles (`role_not_allowed` otherwise). Admin accounts are created by `seed_demo`.[m
+[32m+[m[32m- Safeguards: an admin cannot change their own role (`cannot_change_own_role`), an admin account's role cannot be changed (`cannot_change_admin_role`), an admin cannot deactivate their own account (`cannot_deactivate_self`), and the last active admin cannot be deactivated (`cannot_deactivate_last_admin`).[m
+[32m+[m[32m- Password policy: 12–128 characters, no whitespace in `seed_demo`, plus Django's built-in password validators (`UserAttributeSimilarityValidator`, `MinimumLengthValidator(12)`, `CommonPasswordValidator`, `NumericPasswordValidator`).[m
+ [m
+[31m-## 5. API (planned)[m
+[32m+[m[32m## 5. API[m
+ [m
+ ```[m
+[31m-POST /api/auth/login/ | /api/auth/refresh/    GET /api/auth/me/[m
+[31m-GET  /api/locations/                          map data (polled)[m
+[32m+[m[32mGET  /health/                                 unauthenticated[m
+[32m+[m[32mGET  /api/schema/ | /api/docs/                unauthenticated (OpenAPI schema & Swagger UI)[m
+[32m+[m[32mPOST /api/auth/login/ | /api/auth/refresh/    unauthenticated (JWT obtain / refresh)[m
+[32m+[m[32mGET  /api/auth/me/                            authenticated (all roles)[m
+[32m+[m[32mGET  /api/locations/                          authenticated (all roles)[m
+ POST /api/pallets/load/                       technician, admin[m
+ POST /api/locations/{code}/unload/            technician, admin[m
+[31m-GET  /api/shuttle/                            all roles[m
+[32m+[m[32mGET  /api/shuttle/                            authenticated (all roles)[m
+ GET  /api/dashboard/summary/                  auditor, admin[m
+[31m-GET  /api/dashboard/occupancy-history/        auditor, admin[m
+[31m-GET  /api/dashboard/inventory/                auditor, admin[m
+[31m-GET  /api/dashboard/activity/                 auditor, admin[m
+[31m-     /api/users/  (+ reset-password/)         admin[m
+[31m-GET  /health/                                 unauthenticated[m
+[32m+[m[32mGET  /api/dashboard/occupancy-history/?days=7 auditor, admin (days 1..31, default 7)[m
+[32m+[m[32mGET  /api/dashboard/inventory/                auditor, admin (limit/offset, default 50, max 100)[m
+[32m+[m[32mGET  /api/dashboard/activity/?limit=20        auditor, admin (limit 1..100, default 20)[m
+[32m+[m[32mGET|POST /api/users/                          admin[m
+[32m+[m[32mGET|PATCH /api/users/{id}/                    admin[m
+[32m+[m[32mPOST /api/users/{id}/reset-password/          admin[m
+ ```[m
+ [m
+ All errors use one shape: `{ "code": "...", "message": "...", "fields": { "field": ["..."] } }`.[m
+[31m-Interactive docs are served at `/api/docs/`.[m
+ [m
+ ## 6. Workflows and validation[m
+ [m
+[31m-**Load** (technician or admin) validates, in this order:[m
+[32m+[m[32m**Load** (`POST /api/pallets/load/`, technician or admin) validates:[m
+[32m+[m
+[32m+[m[32m1. Serializer validation first (`LoadPalletSerializer`): non-empty trimmed strings (`pallet_number` ≤ 50, `barcode` ≤ 64, `product_name` ≤ 120) and `quantity` integer `1..1,000,000`.[m
+[32m+[m[32m2. Inside `transaction.atomic` with `select_for_update` on the destination `Location`:[m
+[32m+[m[32m   - Destination exists (`404 location_not_found`) and is not `A1` (`400 transfer_point_not_storage`).[m
+[32m+[m[32m   - Destination is free (`409 location_occupied`).[m
+[32m+[m[32m   - `pallet_number` not already in stock (`409 pallet_number_in_use`).[m
+[32m+[m[32m   - `barcode` not already in stock (`409 barcode_in_use`).[m
+[32m+[m[32m   - Database `IntegrityError` fallback maps constraint violations to the same `409` codes.[m
+ [m
+[31m-1. Destination exists and is a storage location (A1 is rejected).[m
+[31m-2. Destination is free.[m
+[31m-3. Pallet number and barcode are not already in stock.[m
+[31m-4. Quantity is a positive integer; text fields are non-empty and length-limited.[m
+[32m+[m[32m(Row locking via `select_for_update` is effective on Postgres, while the partial unique constraints protect SQLite.)[m
+ [m
+[31m-The operation runs in `transaction.atomic` with `select_for_update` on the destination location. If two sessions target the same location, one succeeds and the other receives a clean 409. The database constraint remains the final guard. (Row locking via `select_for_update` is effective on Postgres, while the partial unique constraints protect SQLite.)[m
+[32m+[m[32m**Unload** (`POST /api/locations/{code}/unload/`, technician or admin) validates inside `transaction.atomic` with `select_for_update`:[m
+ [m
+[31m-**Unload** requires an occupied storage location. Unloading an empty location returns 409 with a readable message.[m
+[32m+[m[32m- Location exists (`404 location_not_found`) and is not `A1` (`400 transfer_point_not_storage`).[m
+[32m+[m[32m- Location has an in-stock pallet (`409 location_empty`).[m
+ [m
+[31m-**Failure handling:** every failure returns the standard error body and the UI shows it as a toast or next to the relevant form field. A stale map (someone else changed the location first) is resolved by the next poll plus the 409 message.[m
+[32m+[m[32m**Failure handling:** every failure returns the standard `{code, message, fields}` error body. The UI maps `fields` under the matching inputs and shows non-field errors in the panel/form alert. On `409 location_occupied` or `409 location_empty`, the Operations screen refetches `/api/locations/` so the map matches the server.[m
+ [m
+ ## 7. Occupancy history (chart definition)[m
+ [m
+ - A "day" runs from 00:00 to 24:00 in `Asia/Kolkata`.[m
+[31m-- The daily value is the **end-of-day** count: pallets with `loaded_at <= end of day` and (`unloaded_at` is null or `unloaded_at > end of day`).[m
+[31m-- Free capacity = 24 minus occupied.[m
+[31m-- Values are **computed from pallet timestamps**, not stored in a snapshot table. This keeps the chart consistent with the real data and avoids relying on a scheduled job that free hosting may miss. Today's point uses the live state.[m
+[31m-- `seed_demo` generates deterministic backdated pallets (fixed random seed) so the seven-day history is reproducible on a fresh database.[m
+[32m+[m[32m- Past days (`basis: "end_of_day"`) report the **end-of-day** count: pallets with `loaded_at <= end of day` and (`unloaded_at` is null or `unloaded_at > end of day`).[m
+[32m+[m[32m- Today's point (`basis: "live"`) uses the live `in_stock` count.[m
+[32m+[m[32m- Free capacity = `storage_locations` (24) minus `occupied` (clamped at 0).[m
+[32m+[m[32m- Values are **computed from pallet timestamps**, not stored in a snapshot table. This keeps the chart consistent with the real data and avoids relying on a scheduled job that free hosting may miss.[m
+[32m+[m[32m- `GET /api/dashboard/occupancy-history/?days=7` accepts `days` in `1..31` and returns `{ "definition": "...", "history": [...] }`.[m
+[32m+[m[32m- `seed_demo` generates deterministic backdated pallets so the seven-day history is reproducible on a fresh database.[m
+ [m
+ ## 8. Frontend decisions[m
+ [m
+[31m-- Vite + React + TypeScript, Tailwind + shadcn/ui, TanStack Query, react-hook-form + zod, Recharts.[m
+[31m-- Map cells are real buttons showing the label, a text/icon state ("Free" / "Occupied") and the pallet number, so colour is never the only cue. A1 has a distinct pattern and a "Transfer point" label.[m
+[31m-- Pallet details open in a side panel (desktop) or bottom sheet (mobile). Layout is usable at 375 px width.[m
+[31m-- Role-aware navigation hides unavailable actions; this is convenience only, never security.[m
+[32m+[m[32m- Built with **Vite + React + TypeScript**, **React Router**, plain CSS (`src/index.css`), native `fetch` wrapper (`src/api/client.ts` with automatic single-retry 401 token refresh), and a custom plain **SVG** occupancy chart (`OccupancyChart.tsx`) with a toggleable data table.[m
+[32m+[m[32m- Map cells are real `<button>` elements showing the location code, a text/icon state (`⇄ Transfer point`, `○ Free`, `■ Occupied`), and the pallet number + truncated product name (with `title` tooltip), so colour is never the only cue. `A1` is disabled and non-selectable.[m
+[32m+[m[32m- Cell details open in a side panel on desktop and stack below the 5-column grid on narrow screens (`<= 768 px`).[m
+[32m+[m[32m- Role-aware navigation hides unavailable routes; this is convenience only, never security. Disallowed routes render a clear "Not allowed" page.[m
+ [m
+ ## 9. Assumptions and trade-offs[m
+ [m
+[31m-- Polling instead of WebSockets: simpler and stateless, but bounded by the poll interval and wasteful at large scale.[m
+[31m-- JWT stored in browser storage: works across separate UI/API domains, but is exposed to XSS. An httpOnly cookie would be stronger for production. (DECIDE after implementation)[m
+[32m+[m[32m- Polling instead of WebSockets: simpler and stateless, but bounded by the poll interval (10 s on Operations, 30 s on Dashboard).[m
+[32m+[m[32m- JWT stored in in-memory state + `sessionStorage` (not `localStorage`): works across separate UI/API domains and clears when the browser tab closes, though still exposed to XSS compared to `httpOnly` cookies.[m
+ - One shuttle, static values: status and battery are read from the database and are never simulated.[m
+ - Single warehouse, fixed 5×5 layout seeded in the database.[m
+[31m-- Hosted free tiers sleep when idle, so the first request after inactivity is slow (cold start).[m
+[32m+[m[32m- Hosted free tiers (Render) sleep when idle, so the first request after inactivity can be slow (cold start).[m
+ [m
+ ## 10. Deferred work[m
+ [m
+[36m@@ -119,4 +130,4 @@[m [mThe operation runs in `transaction.atomic` with `select_for_update` on the desti[m
+ - Audit-log filterin

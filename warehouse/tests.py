@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -382,6 +383,7 @@ class SeedDemoTests(TestCase):
 
 class ApiFoundationTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         self.admin = User.objects.create_user(
             username="admin_u",
@@ -628,6 +630,7 @@ class ApiFoundationTests(TestCase):
 
 class StockOperationsTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         self.admin = User.objects.create_user(
             username="admin_op",
@@ -985,6 +988,7 @@ class StockOperationsTests(TestCase):
 
 class DashboardTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         self.admin = User.objects.create_user(
             username="dash_admin",
@@ -1221,6 +1225,7 @@ class DashboardTests(TestCase):
 
 class UserManagementTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         self.admin = User.objects.create_user(
             username="um_admin",
@@ -1403,3 +1408,167 @@ class UserManagementTests(TestCase):
         self.assertFalse(patch_res.json()["is_active"])
 
         self.assertEqual(tech_client.get("/api/auth/me/").status_code, 401)
+
+    def test_password_reset_revokes_old_access_and_refresh_tokens(self):
+        tech_client = APIClient()
+        login_res = tech_client.post(
+            "/api/auth/login/",
+            {"username": "um_tech", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(login_res.status_code, 200)
+        old_access = login_res.json()["access"]
+        old_refresh = login_res.json()["refresh"]
+
+        tech_client.credentials(HTTP_AUTHORIZATION=f"Bearer {old_access}")
+        self.assertEqual(tech_client.get("/api/auth/me/").status_code, 200)
+
+        self._auth("um_admin")
+        reset_res = self.client.post(
+            f"/api/users/{self.tech.id}/reset-password/",
+            {"password": "BrandNewTechPassword123!"},
+            format="json",
+        )
+        self.assertEqual(reset_res.status_code, 204)
+
+        # Old access token must be rejected
+        me_res = tech_client.get("/api/auth/me/")
+        self.assertEqual(me_res.status_code, 401)
+        self.assertEqual(set(me_res.json().keys()), {"code", "message", "fields"})
+
+        # Old refresh token must also be rejected
+        anon_client = APIClient()
+        refresh_res = anon_client.post(
+            "/api/auth/refresh/",
+            {"refresh": old_refresh},
+            format="json",
+        )
+        self.assertEqual(refresh_res.status_code, 401)
+        self.assertEqual(set(refresh_res.json().keys()), {"code", "message", "fields"})
+
+        # Logging in with the new password works and issues valid tokens
+        new_login = anon_client.post(
+            "/api/auth/login/",
+            {"username": "um_tech", "password": "BrandNewTechPassword123!"},
+            format="json",
+        )
+        self.assertEqual(new_login.status_code, 200)
+        new_tokens = new_login.json()
+        anon_client.credentials(HTTP_AUTHORIZATION=f"Bearer {new_tokens['access']}")
+        self.assertEqual(anon_client.get("/api/auth/me/").status_code, 200)
+        new_refresh = APIClient().post(
+            "/api/auth/refresh/",
+            {"refresh": new_tokens["refresh"]},
+            format="json",
+        )
+        self.assertEqual(new_refresh.status_code, 200)
+        self.assertIn("access", new_refresh.json())
+
+    def test_create_and_reset_password_rejects_leading_or_trailing_whitespace(self):
+        self._auth("um_admin")
+        for bad_pw in (
+            " StrongPassword123!",
+            "StrongPassword123! ",
+            "\tStrongPassword123!",
+            "StrongPassword123!\n",
+        ):
+            create_res = self.client.post(
+                "/api/users/",
+                {"username": "ws_tech", "password": bad_pw, "role": "technician"},
+                format="json",
+            )
+            self.assertEqual(create_res.status_code, 400)
+            self.assertIn("password", create_res.json()["fields"])
+
+            reset_res = self.client.post(
+                f"/api/users/{self.tech.id}/reset-password/",
+                {"password": bad_pw},
+                format="json",
+            )
+            self.assertEqual(reset_res.status_code, 400)
+            self.assertIn("password", reset_res.json()["fields"])
+
+
+class LoginThrottleTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            username="throttle_tech",
+            password="StrongPassword123!",
+            role=User.Role.TECHNICIAN,
+        )
+
+    def test_login_throttled_at_10_per_minute_with_standard_error_and_other_endpoints_unaffected(self):
+        first_tokens = None
+        for idx in range(10):
+            res = self.client.post(
+                "/api/auth/login/",
+                {"username": "throttle_tech", "password": "StrongPassword123!"},
+                format="json",
+            )
+            self.assertEqual(res.status_code, 200, f"Login #{idx + 1} failed unexpectedly")
+            if first_tokens is None:
+                first_tokens = res.json()
+
+        throttled = self.client.post(
+            "/api/auth/login/",
+            {"username": "throttle_tech", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(throttled.status_code, 429)
+        body = throttled.json()
+        self.assertEqual(set(body.keys()), {"code", "message", "fields"})
+        self.assertEqual(body["code"], "throttled")
+        self.assertEqual(body["fields"], {})
+
+        # Other endpoints must not be throttled by the login scope
+        self.assertEqual(self.client.get("/health/").status_code, 200)
+        refresh_res = self.client.post(
+            "/api/auth/refresh/",
+            {"refresh": first_tokens["refresh"]},
+            format="json",
+        )
+        self.assertEqual(refresh_res.status_code, 200)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {first_tokens['access']}")
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+
+    def test_throttle_state_is_isolated_between_tests(self):
+        res = self.client.post(
+            "/api/auth/login/",
+            {"username": "throttle_tech", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+
+
+class HstsSettingsTests(TestCase):
+    def test_hsts_defaults_to_zero_and_can_be_enabled(self):
+        from django.http import HttpResponse
+        from django.middleware.security import SecurityMiddleware
+        from django.test import RequestFactory
+        from wms.settings import _env_int
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DJANGO_SECURE_HSTS_SECONDS", None)
+            self.assertEqual(_env_int("DJANGO_SECURE_HSTS_SECONDS", default=0), 0)
+
+        with patch.dict(os.environ, {"DJANGO_SECURE_HSTS_SECONDS": "31536000"}):
+            self.assertEqual(_env_int("DJANGO_SECURE_HSTS_SECONDS", default=0), 31536000)
+
+        rf = RequestFactory()
+        req = rf.get("/health/", secure=True)
+
+        with override_settings(SECURE_HSTS_SECONDS=0):
+            mw_off = SecurityMiddleware(lambda r: HttpResponse("ok"))
+            res_off = mw_off(req)
+            self.assertNotIn("Strict-Transport-Security", res_off.headers)
+
+        with override_settings(SECURE_HSTS_SECONDS=3600):
+            mw_on = SecurityMiddleware(lambda r: HttpResponse("ok"))
+            res_on = mw_on(req)
+            self.assertEqual(
+                res_on.headers.get("Strict-Transport-Security"),
+                "max-age=3600",
+            )

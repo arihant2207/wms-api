@@ -8,6 +8,3 @@ db.sqlite3
 .pytest_cache/
 staticfiles/
 media/
-
-
-staticfiles/

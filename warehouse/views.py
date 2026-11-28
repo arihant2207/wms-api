@@ -11,7 +11,9 @@ from rest_framework.exceptions import NotFound
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
+from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .exceptions import WarehouseAPIError
 from .models import Location, Pallet, Shuttle, StockMovement, User
@@ -43,6 +45,13 @@ class HealthView(APIView):
     @extend_schema(responses={200: dict})
     def get(self, request):
         return Response({"status": "ok"}, status=status.HTTP_200_OK)
+
+
+class LoginView(TokenObtainPairView):
+    """Obtain JWT access and refresh tokens (rate-limited)."""
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
 
 
 class AuthMeView(APIView):
