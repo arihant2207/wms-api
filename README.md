@@ -11,6 +11,8 @@ Django 5 + Django REST Framework backend for the 5×5 grid Warehouse Management 
 
 ## Setup (Local)
 
+**Supported Python version:** Python 3.12+ (verified on Python 3.13.1).
+
 1. Create and activate a virtual environment:
    ```powershell
    python -m venv .venv
@@ -43,7 +45,7 @@ python manage.py test
 python manage.py runserver
 ```
 
-These setup steps match `evaluation.json` (`DJANGO_DEBUG="true"`, `migrate --noinput` followed by `seed_demo`, readiness at `/health/`).
+These setup steps match `evaluation.json` (`DJANGO_DEBUG="true"`, `LOGIN_THROTTLE_RATE="1000/min"`, `seed_demo` in `setup_commands` after the evaluator runs `migrate --noinput`, readiness at `/health/`).
 
 ## Endpoints
 
