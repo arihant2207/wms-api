@@ -11,7 +11,7 @@ Django 5 + Django REST Framework backend for the 5×5 grid Warehouse Management 
 
 ## Setup (Local)
 
-**Supported Python version:** Python 3.12+ (verified on Python 3.13.1).
+**Supported Python version:** Python 3.13 (verified on Python 3.13.1).
 
 1. Create and activate a virtual environment:
    ```powershell

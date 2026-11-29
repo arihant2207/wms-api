@@ -20,7 +20,7 @@ React + TypeScript (Vite)  --HTTPS/JSON-->  Django REST Framework API  -->  Rela
 
 - UI (`https://wms-ui-olive.vercel.app`) and API (`https://wms-api-v9qu.onrender.com`) are separate repositories and are deployed separately.
 - The database is the single source of truth. The UI never computes stock state itself.
-- Live updates use polling paused while the tab is hidden (`document.visibilityState === "hidden"`): every **10 s** on `/operations` and every **30 s** on `/dashboard`. Server-sent events or WebSockets are the upgrade path (see section 10).
+- Live updates use polling, paused while the tab is hidden: every **3 s** on `/operations` (so changes from another session appear within 5 s under normal conditions; the map also refreshes when the tab becomes visible and requests do not overlap) and every **30 s** on `/dashboard`. Server-sent events or WebSockets are the upgrade path (see section 10).
 
 ## 3. Data model
 
@@ -46,7 +46,7 @@ React + TypeScript (Vite)  --HTTPS/JSON-->  Django REST Framework API  -->  Rela
 | Capability | Admin | Auditor | Technician |
 | --- | --- | --- | --- |
 | View map, pallet details, shuttle status | yes | yes | yes |
-| Load / Unload (`/operations`) | yes | no | yes |
+| Load / Unload (controls on `/operations`) | yes | no | yes |
 | Auditor dashboard (`/dashboard`) | yes | yes | no |
 | User administration (`/admin/users`) | yes | no | no |
 
@@ -100,7 +100,7 @@ All errors use one shape: `{ "code": "...", "message": "...", "fields": { "field
 - Location exists (`404 location_not_found`) and is not `A1` (`400 transfer_point_not_storage`).
 - Location has an in-stock pallet (`409 location_empty`).
 
-**Failure handling:** every failure returns the standard `{code, message, fields}` error body. The UI maps `fields` under the matching inputs and shows non-field errors in the panel/form alert. On `409 location_occupied` or `409 location_empty`, the Operations screen refetches `/api/locations/` so the map matches the server.
+**Failure handling:** every failure returns the standard `{code, message, fields}` error body. The UI maps `fields` under the matching inputs and shows non-field errors in an alert in the Load dialog or detail panel. On `409 location_occupied` or `409 location_empty`, the Operations screen refetches `/api/locations/` so the map matches the server.
 
 ## 7. Occupancy history (chart definition)
 
@@ -110,18 +110,18 @@ All errors use one shape: `{ "code": "...", "message": "...", "fields": { "field
 - Free capacity = `storage_locations` (24) minus `occupied` (clamped at 0).
 - Values are **computed from pallet timestamps**, not stored in a snapshot table. This keeps the chart consistent with the real data and avoids relying on a scheduled job that free hosting may miss.
 - `GET /api/dashboard/occupancy-history/?days=7` accepts `days` in `1..31` and returns `{ "definition": "...", "history": [...] }`.
-- `seed_demo` generates deterministic backdated pallets so the seven-day history is reproducible on a fresh database.
+- `seed_demo` creates backdated sample pallets relative to the time of the first seeding. Seeding again does not regenerate them. Past days are computed from these and any later pallet timestamps, and today is the live count. On a fresh database the chart shows the sample variation; on the long-running hosted demo it becomes flat if there is no new activity.
 
 ## 8. Frontend decisions
 
 - Built with **Vite + React + TypeScript**, **React Router**, plain CSS (`src/index.css`), native `fetch` wrapper (`src/api/client.ts` with automatic single-retry 401 token refresh), and a custom plain **SVG** occupancy chart (`OccupancyChart.tsx`) with a toggleable data table.
 - Map cells are real `<button>` elements showing the location code, a text/icon state (`⇄ Transfer point`, `○ Free`, `■ Occupied`), and the pallet number + truncated product name (with `title` tooltip), so colour is never the only cue. `A1` is disabled and non-selectable.
-- Cell details open in a side panel on desktop and stack below the 5-column grid on narrow screens (`<= 768 px`).
+- All roles can open `/operations`; auditors are read-only. Cell details show beside the grid and stack below it on narrow screens (`<= 768 px`). Load opens a dialog with a destination selector listing free storage locations. Shuttle status has its own page at `/shuttle`.
 - Role-aware navigation hides unavailable routes; this is convenience only, never security. Disallowed routes render a clear "Not allowed" page.
 
 ## 9. Assumptions and trade-offs
 
-- Polling instead of WebSockets: simpler and stateless, but bounded by the poll interval (10 s on Operations, 30 s on Dashboard).
+- Polling instead of WebSockets: simpler and stateless, but bounded by the poll interval (3 s on Operations, 30 s on Dashboard).
 - JWT stored in in-memory state + `sessionStorage` (not `localStorage`): works across separate UI/API domains and clears when the browser tab closes, though still exposed to XSS compared to `httpOnly` cookies.
 - One shuttle, static values: status and battery are read from the database and are never simulated.
 - Single warehouse, fixed 5×5 layout seeded in the database.
